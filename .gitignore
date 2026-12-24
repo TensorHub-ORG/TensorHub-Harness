@@ -1,0 +1,28 @@
+# Local non-project & sibling workspace directories (kept locally, excluded from meta-repo)
+org-github/
+handoff/
+media/
+coomi-site-preview/
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Secrets, credentials & local machine overrides
+.env
+.env.*
+*.pem
+*.key
+*.jks
+*.keystore
+local.properties
+
+# Dependencies, build artifacts & logs
+node_modules/
+dist/
+*.log
+*.local

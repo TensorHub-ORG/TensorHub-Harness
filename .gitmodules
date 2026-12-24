@@ -1,0 +1,15 @@
+[submodule "Coomi-Android"]
+	path = Coomi-Android
+	url = https://github.com/TensorHub-ORG/Coomi-Android.git
+[submodule "Coomi-Desktop"]
+	path = Coomi-Desktop
+	url = https://github.com/TensorHub-ORG/Coomi-Desktop.git
+[submodule "Coomi-CLI"]
+	path = Coomi-CLI
+	url = https://github.com/TensorHub-ORG/Coomi-CLI.git
+[submodule "Coomi-Registry"]
+	path = Coomi-Registry
+	url = https://github.com/TensorHub-ORG/Coomi-Registry.git
+[submodule "Harness-Deck"]
+	path = Harness-Deck
+	url = https://github.com/TensorHub-ORG/Harness-Deck.git
