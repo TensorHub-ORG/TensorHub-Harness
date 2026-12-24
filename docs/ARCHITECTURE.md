@@ -1,63 +1,67 @@
-# TensorHub-Harness 架构说明与演进规划
+# TensorHub-Harness 架构设计与演进说明
 
-> **体系名称**：`TensorHub-Harness`（简称 `TH-Harness`）  
-> **所属组织**：[TensorHub-ORG](https://github.com/TensorHub-ORG)  
-> **文档状态**：公开架构基线（区分“已有事实”与“后续规划”）
+本文档说明 `TensorHub-Harness` 的整体设计思路、当前各子仓库的实际状态、跨端协作的安全边界，以及接下来计划推进的整合工作。文中会严格区分**已经实现并核验的事实**、**后续建设计划**和**尚未敲定的设计问题**。
 
 ---
 
-## 一、背景与设计原则
+## 一、背景、目标与四条设计原则
 
-我们希望把已经分头生长出来的多个开源项目（桌面端、命令行、Android 端侧节点、能力注册表、多 Agent 协作协议）收拢到同一套清晰的工程心智下，同时不破坏每个子项目原本的独立发版节奏。围绕这一目标，整个体系遵循四条基本原则：
+过去一段时间里，[TensorHub-ORG](https://github.com/TensorHub-ORG) 围绕 AI Agent 陆续做出了 5 个独立仓库：桌面工作台 `Coomi-Desktop`、命令行入口 `Coomi-CLI`、手机端本地 Linux 节点 `Coomi-Android`、扩展能力索引 `Coomi-Registry`，以及多 Agent 分层协作协议 `Harness-Deck`。
 
-1. **开源优先**：核心协议、运行时和客户端全部开源，优先打通真实使用体验、跨端协同和社区贡献路径。
-2. **工具中立（Tool-Neutral）**：`Coomi` 系列是体系内第一方内核与客户端，但协同网络层 `Harness-Deck` 不绑定单一 Agent；外部开发者可以直接纳管 `Claude Code`、`Codex`、`Antigravity (agy)`、`DeepSeek Harness (dsh)`、`Pi`、`ZCode`、`Coomi` 或自定义 CLI。
-3. **协议归一、物理分仓**：`TensorHub-Harness` 作为总入口元仓，通过 Git Submodule 挂载 5 个独立子仓；各子仓保留独立仓库、独立 CI 和各自协议（`Coomi-*` 为 Apache-2.0，`Harness-Deck` 为 MIT），避免巨石仓库带来的构建耦合。
-4. **顺应设备物理条件**：手机屏幕小、输入带宽有限，且系统对后台进程约束严格，不适合长期承载重型代码构建任务。因此移动端拆分为两条边界清楚的路线：一端是已经发布的端侧本地全栈节点 `Coomi-Android`（内嵌 PRoot Ubuntu，适合离线或极客场景）；另一端是规划中的轻量网络控制终端 `Harness-Mobile`（不内嵌本地 Linux，专门负责远程查看任务、审批和文件投喂）。
+这几个项目单独看各自都能用，但如果合起来看，还缺一条把它们连成同一套系统的主线。我们真正想解决的问题是：**如何以人为核心决策者，用一套开放、可审计、不绑定特定工具的协议，把分布在不同设备（电脑、服务器、手机、社群通道）上的不同 AI Agent 连成一张能分工协作、又能守住安全边界的开源网络**。
+
+这里使用的 **Agent Harness**，指的是包在大模型外面的工程外壳：模型本身只负责推理和生成文本，而工具调用、文件隔离、权限确认、跨设备传输、上下文压缩与执行审计，全部由这层外壳来承担。
+
+围绕这个目标，整套架构遵循四条原则：
+
+1. **全面开源优先**：协议、执行内核、桌面端、移动端和能力索引全部开源，优先把用户社区和开放协议使用习惯建立起来，而不是先围绕闭源客户端搭付费墙。
+2. **工具中立**：`Coomi` 系列是体系内第一方执行内核与客户端，但整张协作网络对外部工具完全开放。已经在使用 Claude Code、Codex、Antigravity (`agy`)、DeepSeek Harness (`dsh`)、Pi、ZCode 或自研命令行 Agent 的开发者，不需要放弃原有工具，按统一协议接入即可协同。
+3. **顺应设备物理条件**：手机屏幕小、输入慢，且系统会限制后台长驻进程，不适合独自承担重型编码和日常高频长任务。因此移动端拆成两条职责清楚的开源路线：一条是已经发布的本地离线节点 `Coomi-Android`（内嵌 PRoot Ubuntu，适合离线和命令行深度使用场景）；另一条是规划中的轻量移动端（不内嵌本地 Linux，专注远程任务查看、高风险确认、结果预览和文件发送）。
+4. **协议统一、物理分仓**：`TensorHub-Harness` 作为总入口仓库，保存跨仓架构文档和子模块指针；5 个子仓库继续保持各自独立的 Git 历史、构建链和开源协议（`Coomi-*` 为 Apache-2.0，`Harness-Deck` 为 MIT），避免把 Rust、Android、Tauri 和 Node.js 混进同一个大仓库后互相影响发版。
 
 ---
 
 ## 二、四层架构与数据流
 
-整套体系拆成四层，每一层解决一类问题：
+整个体系分成四层，每一层解决一类独立问题：
 
 ```mermaid
 flowchart TB
-    subgraph L1["Layer 1: 交互与边缘接入层 (Human & Edge Surfaces)"]
-        DESKTOP["Coomi-Desktop (Tauri 2 + React 19 · 图形化多 Agent 工作台)"]
-        ANDROID["Coomi-Android (已发布 v1.5.0-fix.1 · 端侧 PRoot Ubuntu 全栈节点)"]
-        CLI["Coomi-CLI (v2.0.1 · Rust TUI/CLI 终端入口)"]
-        IM["可选 IM 边缘通道 (QQ / NapCat · O1 秘书 & K1 社群前线)"]
-        M_LITE["Harness-Mobile (规划中 · <20MB · T0 随身审批与边缘投喂)"]
+    subgraph L1["第一层：交互与外部接入"]
+        DESKTOP["Coomi-Desktop (Tauri 2 + React 19 · 桌面图形工作台)"]
+        ANDROID["Coomi-Android (v1.5.0-fix.1 · 手机端本地 PRoot Ubuntu 节点)"]
+        CLI["Coomi-CLI (v2.0.1 · Rust 终端命令行入口)"]
+        IM["可选即时通讯接入 (QQ / NapCat)"]
+        MOBILE["规划中的轻量移动端 (<20MB · 远程查看、确认与文件发送)"]
     end
 
-    subgraph L2["Layer 2: 协同协议与安全网络层 (Harness-Deck · HDP v1)"]
-        PROTO["HDP v1 协议层 (T0>T1>T2>T3 信任分级 · L1/L2/L3 审批 · Secret Scrubber · trace_id)"]
-        MAIL["Mailroom & deck-relay (同机 SQLite / 跨网出站中继 · Artifact Relay)"]
-        DISP["DeckDispatcher (Git Worktree 隔离 · 进程树监护 · 驱动适配)"]
+    subgraph L2["第二层：跨端协作协议与安全边界 (Harness-Deck)"]
+        PROTO["统一协作协议 (四层权限隔离 · 三级风险确认 · 出口密钥脱敏 · 审计追踪)"]
+        RELAY["消息与文件中转 (同机本地 SQLite / 跨机器轻量中继)"]
+        DISP["本机调度进程 (Git Worktree 隔离 · 进程树超时清理 · 多 CLI 驱动)"]
     end
 
-    subgraph L3["Layer 3: 执行内核与托管运行时层 (Execution Kernels)"]
-        COOMIRS["coomi-rs Rust 内核 (多协议 Provider · 上下文压缩 · 记忆 · 任务状态机)"]
-        MANAGED["结构化协议桥运行时 (Codex app-server · Pi RPC JSONL · ZCode app-server)"]
-        EXTCLI["外部异构 CLI 工程师 (claude · codex · agy · dsh · zcode · coomi)"]
+    subgraph L3["第三层：执行内核与运行时"]
+        COOMIRS["coomi-rs Rust 内核 (多协议模型接入 · 自适应压缩 · 持久记忆 · 任务状态机)"]
+        BRIDGES["结构化协议桥 (Codex app-server · Pi RPC JSONL · ZCode app-server)"]
+        EXTCLI["外部命令行 Agent (claude / codex / agy / dsh / zcode / coomi)"]
     end
 
-    subgraph L4["Layer 4: 开源能力供给层 (Coomi-Registry)"]
+    subgraph L4["第四层：开源能力索引 (Coomi-Registry)"]
         REG["Coomi-Registry (123 Skills · 109 MCPs · Workflows 待建设)"]
         STATS["匿名热度统计 (Cloudflare Worker)"]
     end
 
-    M_LITE -.->|"规划中: 扫码配对 / 推送审批 / 语音与文件投喂"| MAIL
-    DESKTOP -.->|"规划中: HDP v1 工站接入"| MAIL
+    MOBILE -.->|"规划中：扫码配对 / 推送确认 / 语音与文件发送"| RELAY
+    DESKTOP -.->|"规划中：作为受控桌面执行节点接入"| RELAY
     DESKTOP --> COOMIRS
-    DESKTOP --> MANAGED
+    DESKTOP --> BRIDGES
     ANDROID --> COOMIRS
     CLI --> COOMIRS
-    IM --> MAIL
+    IM --> RELAY
 
-    PROTO --- MAIL
-    MAIL --> DISP
+    PROTO --- RELAY
+    RELAY --> DISP
     DISP --> EXTCLI
     DISP --> COOMIRS
 
@@ -67,72 +71,93 @@ flowchart TB
     STATS -.-> REG
 ```
 
-这里涉及两个核心概念：
+### 核心运行链路说明
 
-- **HDP v1（Harness-Deck Protocol v1）**：一套面向多 Agent 分层协作的轻量信封协议，定义了消息来源信任等级（`T0` 到 `T3`）、动作风险级别（`L1` 到 `L3`）、审批凭证、防循环跳数上限（`max_hops`）以及出口密钥脱敏规则。
-- **Mailroom / `deck-relay`**：负责投递协议信封和中转附件的收发室。同机部署时直接用本地 SQLite 文件，不需要额外后台服务；跨机器使用时通过轻量 HTTP/WebSocket 中继，桌面工站主动出站连接，不需要公网 IP。
+在设计目标中，跨设备完成一次任务的完整路径如下：
+
+1. **执行端就绪**：用户在电脑上启动 `Coomi-Desktop`，或在电脑、服务器上启动 `Harness-Deck` 调度进程；执行端通过主动向外建立连接的方式接入中继服务，因此本地电脑不需要公网 IP 或内网穿透。如果所有角色都在同一台机器上运行，则直接读写本地 SQLite 文件，不需要启动额外中继服务。
+2. **远程发起与文件发送**：人在外面时，通过移动端（现阶段可先用 QQ 桥接，后续由独立轻量移动端承担）用文字、语音、拍照或系统分享菜单发出任务及 PDF、表格、图片等附件；附件会打包成受控文件引用经中转通道送到执行端。
+3. **隔离执行与进度回报**：执行端在白名单目录内拉起对应的 Agent 工具，代码修改操作默认在独立的 **Git Worktree**（基于同一 Git 仓库检出的独立临时目录）中进行，防止误改主工作区；长任务执行期间持续回传阶段进度，超时或用户取消时会清理整个子进程树。
+4. **高风险人工确认与结果验收**：当执行端准备做高风险动作时，必须暂停并向人发送包含风险摘要、目标分支或目录以及具体命令的确认卡片，得到人工批准后才能继续。执行结束后，生成的 HTML 交互报告、代码差异或输出文件回传到移动端或桌面端供验收。
 
 ---
 
-## 三、子仓库现状与职责边界
+## 三、权限分层与安全边界
 
-### 1. 已有事实（当前已挂载的 5 个仓库）
+这套网络之所以能同时连接公开社群和本地开发环境，关键在于把所有角色按信任程度分成四层，并把安全检查写进协议传输层，而不是只靠提示词口头约束（下面括号内标出 `Harness-Deck` 代码与协议文档 `HDP v1` 中对应的内部编号，方便查阅源码）：
 
-| 仓库 | 协议 | 当前核验状态 | 核心职责 | 明确边界（不做什么） |
+1. **第一层：人类维护者（代码中记作 `T0`）**：最高决策者，负责提出目标、审阅汇总信息、批准或拒绝高风险操作以及最终验收。
+2. **第二层：内部协调助手（代码中记作 `T1`）**：承上启下，负责把人的意图拆解成具体任务分派给执行节点，整理执行结果和社群反馈，同时充当内网和外网之间的审查隔离层。
+3. **第三层：内网执行节点（代码中记作 `T2`）**：电脑或服务器上的各类命令行 Agent 及自动化脚本，负责在隔离目录和白名单范围内写代码、跑测试、构建和巡检；严禁越出目录白名单，也不能擅自对外公开群聊发言。
+4. **第四层：公开社群节点（代码中记作 `T3`）**：驻守在公开交流群里查阅只读知识库答疑、结构化登记 Bug 和功能建议，并定期汇总给内部协调助手；严禁越级私聊或控制第一层权限，严禁直接触达第三层内网执行节点，也严禁接触私有仓库与密钥。外部社群成员不属于内部层级，一律视为外部不可信输入。
+
+基于这四层划分，所有代码和 PR 均需遵守以下安全与工程规则（规则默认长期有效，若确有业务需要放宽某项限制，必须先经维护者评估并在文档中写明替代防护）：
+
+- **防提示词注入隔离**：所有来自公开社群节点的消息在进入中转服务时，强制标记为不可信来源并用明确的数据边界包裹，防止外部聊天内容被模型误当作系统指令执行。
+- **高风险操作人工确认（代码中记作 `L3`）**：凡涉及 `git push`、合并主分支、发版、修改线上更新配置文件、操作生产服务器、向社群发送正式公告或变更签名凭据的操作，协议层必须校验有效的人工批准凭证，缺凭证直接拦截。
+- **防死循环与出口脱敏**：消息信封设置最大转发跳数上限、幂等去重和过期丢弃机制，防止多个 Agent 互相触发陷入死循环；所有外发消息与日志在离开节点前统一经过密钥脱敏过滤，自动遮盖 API 密钥、私钥和令牌，并保留统一追踪编号便于审计回溯。
+- **Android 端侧兼容边界**：`Coomi-Android` 属于端侧 PRoot/Termux 形态，必须保持 `targetSdkVersion = 28`（升至更高版本会触发系统 SELinux 策略拦截本地可执行程序）和 `minSdkVersion = 24`（保持对 Android 7.0 及以上系统的兼容）；每次正式发版时 `versionCode` 必须严格递增，避免存量用户无法覆盖升级。
+- **零敏感信息入库**：任何公开仓库均不得包含 `.env`、API 密钥、`*.jks` / `*.pem` / `*.key`、`local.properties` 或私人服务器连接信息。
+
+---
+
+## 四、已有仓库现状（已核验事实）
+
+截至当前提交，本仓库已挂载的 5 个子仓库核验状态如下：
+
+| 仓库 | 协议 | 当前状态 | 核心职责 | 明确边界 |
 | --- | :---: | --- | --- | --- |
-| **[Harness-Deck](https://github.com/TensorHub-ORG/Harness-Deck)** | MIT | TypeScript + `node:sqlite`；已实现 HDP v1、双语知识库检索与导入、`K1` 社群前线及 `O1`/`K1` 审批链路 | 协同协议与调度网络底座：RBAC、`L1–L3` 审批、收发室与中继、`DeckDispatcher`、MCP 套件及角色 Skills | 不做成重型微服务中台；保持无 C++ 原生编译依赖、同机与跨网双模极简架构 |
-| **[Coomi-Desktop](https://github.com/TensorHub-ORG/Coomi-Desktop)** | Apache-2.0 | `desktop-v1.0.0-test.3`；Tauri 2 + React 19 + `coomi-rs` + Codex/Pi/ZCode 结构化协议桥 | 桌面图形化多 Agent 工作台，未来兼作零环境配置的图形化 `T2` 工站 | 不要求用户手工配置复杂 CLI 路径；不靠脆弱的伪终端屏抓替代结构化协议 |
-| **[Coomi-Android](https://github.com/TensorHub-ORG/Coomi-Android)** | Apache-2.0 | 已发布 `v1.5.0-fix.1`；Vue 3 + `coomi-rs` + PRoot Ubuntu | 端侧离线全栈 Android 节点，满足手机本地直接运行 Linux 工具链与 Agent 的需求 | 不再独自承担全生态的日常高频跨端留存；不强行全量追平桌面端重型改造 |
-| **[Coomi-CLI](https://github.com/TensorHub-ORG/Coomi-CLI)** | Apache-2.0 | `v2.0.1`；Rust `coomi-rs` + Ratatui TUI + Python 封装 | 纯净终端入口与独立 Rust 内核实现 | 不引入重型 GUI 或桌面特有交互逻辑 |
-| **[Coomi-Registry](https://github.com/TensorHub-ORG/Coomi-Registry)** | Apache-2.0 | 含 123 个 Skills、109 个 MCPs、0 个 Workflows；附带 Cloudflare Worker 统计服务 | 全生态开源能力元数据索引与低门槛社区 PR 入口 | 只维护元数据索引与统计，不直接托管大体积第三方源码 |
-
-### 2. 规划中的扩展仓库
-
-- **`Harness-Mobile`（尚未建仓）**：计划定位为 `<20MB`、遵循最新 Android/跨端规范的开源 `T0` 随身控制端，重点覆盖扫码直连、实时任务流、原生 `L3` 审批卡片、HTML/Diff 成果预览以及系统分享菜单投喂；严禁内嵌重型 PRoot/Termux 环境。
+| [`Harness-Deck`](https://github.com/TensorHub-ORG/Harness-Deck) | MIT | TypeScript + Node 内置 SQLite；已实现跨端协议、四层权限拦截、双语（中英文）知识库检索与导入、社群答疑模式、命令行自检与多 CLI 调度 | 跨端协作协议与安全网络核心 | 不做成依赖外部数据库的重型服务端架构，保持单机零服务与跨网轻量中继双模式 |
+| [`Coomi-Desktop`](https://github.com/TensorHub-ORG/Coomi-Desktop) | Apache-2.0 | `desktop-v1.0.0-test.3`；Tauri 2 + React 19 + `coomi-rs` + Codex / Pi / ZCode 结构化协议桥 | 桌面图形化多 Agent 工作台，计划扩展为免环境配置的桌面执行节点 | 不要求普通用户手动配置复杂 CLI 路径，不靠截屏式终端解析替代结构化协议 |
+| [`Coomi-Android`](https://github.com/TensorHub-ORG/Coomi-Android) | Apache-2.0 | 已发布 `v1.5.0-fix.1`；Vue 3 + `coomi-rs` + PRoot Ubuntu | 手机端本地离线节点，适合在手机本地运行完整 Linux 工具链与 Agent | 已完成本轮主要版本整理并转入低频稳定维护，不再承担整个体系的日常高频远程协同目标 |
+| [`Coomi-CLI`](https://github.com/TensorHub-ORG/Coomi-CLI) | Apache-2.0 | `v2.0.1`；Rust `coomi-rs` + Ratatui 终端界面 + Python 封装 | 纯净终端入口与独立 Rust 执行内核 | 不引入重型桌面界面逻辑 |
+| [`Coomi-Registry`](https://github.com/TensorHub-ORG/Coomi-Registry) | Apache-2.0 | 已收录 123 个 Skills、109 个 MCPs、0 个 Workflows；带 Cloudflare Worker 热度统计 | 整个体系的扩展能力元数据索引与低门槛社区贡献入口 | 仅保存元数据索引和匿名统计，不托管第三方大体积源码 |
 
 ---
 
-## 四、四项后续工程合流计划（Planning）
+## 五、四项整合工作与分阶段推进计划
 
-以下四项属于当前识别出的结构性瓶颈与后续建设计划，尚未全部实施：
+以下内容属于当前规划的后续工程，尚未全部实施。
 
-### 1. 打通 `Coomi-Desktop` 与 `Harness-Deck`
-当前 `Coomi-Desktop` 的本机协议桥与 `Harness-Deck` 的跨端 `HDP v1` 网络各自独立。后续计划在 `Harness-Deck` 提炼精简的节点接入子协议，并在 `Coomi-Desktop` 内增加可选的远程工站连接器：开启后将桌面端内置的 `Coomi / Codex / Pi / ZCode` 能力以 `T2` 工站身份暴露给受控网络，同时复用目录白名单、Git Worktree 隔离、`L3` 审批和密钥脱敏规则。纯终端或服务器用户仍可直接使用 `Harness-Deck` CLI。
+### 1. 四项核心整合工作
 
-### 2. 建设 `Harness-Mobile` 替代高门槛 IM 接入
-目前通过 QQ / NapCat 接入移动侧虽然可用，但部署和防风控门槛高，且受限于纯文本展示。计划推出轻量开源移动客户端 `Harness-Mobile`，通过扫码导入 `deck-relay` 或局域网配对连接，把高危审批、附件投喂和报告预览做成原生界面。
+- **工作 1：打通桌面端与跨端协作协议**
+  - **处理对象**：`Harness-Deck` 与 `Coomi-Desktop`。
+  - **具体做法**：在 `Harness-Deck` 中抽离精简稳定的节点接入子协议（覆盖能力注册、接收任务、回报进度、发起提问与高风险确认、回传成果与附件）；在 `Coomi-Desktop` 中增加可选的远程节点连接模块，开启后可将桌面内置的 Coomi、Codex、Pi、ZCode 发布为受控执行节点，并展示一次性配对二维码。
+  - **预期输出**：桌面用户无需手配命令行即可接入网络；纯终端或服务器用户仍继续使用 `Harness-Deck` 命令行，两边共用同一套协议。
+  - **异常处理**：连接中断时保留本地离线任务队列并按过期时间清理，桌面端沿用目录白名单和 Git Worktree 隔离，越权请求直接拒绝。
 
-### 3. 收束 `coomi-rs` 的跨仓分叉
-目前 `Coomi-Desktop`、`Coomi-CLI` 和 `Coomi-Android` 各自携带不同演进阶段的 `coomi-rs` 代码，跨仓修复通用缺陷成本较高。计划分两步收敛：
-- `Coomi-Android` 在 `v1.5.0-fix.1` 发布后保持稳定维护，仅按需同步高优先级修复，不做大规模内核重写；
-- 中期将 `Coomi-Desktop` 与 `Coomi-CLI` 的通用 Rust 内核收束为单一上游来源，减少重复同步。
+- **工作 2：构建轻量开源移动端**
+  - **处理对象**：计划新建的独立开源移动端仓库（与现有的 `Coomi-Android` 严格分离，绝不内嵌本地 Linux 与 PRoot 环境）。
+  - **具体做法**：将安装包控制在 20MB 以内，采用最新的 Android 与跨端目标系统版本以符合应用商店上架要求；支持扫码导入中继地址和访问令牌（或局域网直连桌面），提供在线节点与任务列表、原生高风险确认卡片与通知栏快捷操作、HTML 报告与代码差异预览，以及对接手机系统分享菜单和语音、拍照发送附件。
+  - **预期输出**：替代配置门槛高、且受限于纯文本和风控约束的 QQ 桥接方式，作为默认的跨端移动入口。
+  - **异常处理**：弱网或切后台时依赖中继持久化队列与断点重连，确认请求超时按安全策略默认拒绝或降级等待，不自动放行高风险操作。
 
-### 4. 补齐 `Coomi-Registry` 的 Workflows 与协作预设
-目前注册表已有 123 个 Skills 和 109 个 MCPs，但 `workflows` 为空。计划定义简洁的声明式 Workflow 结构，补充首批高频示范流程与多角色协作预设，降低社区参与门槛。
+- **工作 3：统一 `coomi-rs` 执行内核分叉**
+  - **处理对象**：`Coomi-Desktop`、`Coomi-CLI` 与 `Coomi-Android` 中的 Rust 执行内核。
+  - **具体做法**：避免一次性大规模重写，分两步收拢——`Coomi-Android` 在 `v1.5.0-fix.1` 后保持稳定，仅按需移植高优先级缺陷修复；中期将 `Coomi-Desktop` 中已经验证稳定的通用引擎能力（多协议修复、任务恢复、记忆索引等）回流并收敛为单一上游源码，供 `Coomi-Desktop` 与 `Coomi-CLI` 共同引用。
+  - **预期输出**：修复通用内核缺陷只需改一处，降低跨仓库同步成本。
+
+- **工作 4：补齐 `Coomi-Registry` 的工作流与协作模板**
+  - **处理对象**：`Coomi-Registry` 中目前为空的工作流目录及多角色协作预设。
+  - **具体做法**：定义简洁的声明式工作流格式，先提供首批高复用示范流程（例如开源仓巡检与发版自检、PR 变更摘要、长文档转交互简报、表格整理、社群反馈聚类汇总），并开放可复用的多角色协作配置包，同时把 `Coomi-Registry` 接入各端界面以展示和安装。
+  - **预期输出**：社区贡献者无需改动 Rust 或移动端底层代码，提交工作流和角色模板即可参与共建。
+
+*(此外，在单机执行内核自身的演进层面，桌面端文档 [mobile-harness-roadmap.md](https://github.com/TensorHub-ORG/Coomi-Desktop/blob/main/docs/mobile-harness-roadmap.md) 也梳理了工具按需检索注入、token 与功耗预算控制、长任务检查点续跑及轨迹回放评估等底层优化方向，后续将结合内核统一工作逐步纳入。)*
+
+### 2. 分阶段推进顺序
+
+- **第一阶段（当前已基本完成）**：完成 `Coomi-Android` 存量问题修复并发布 `v1.5.0-fix.1`，建立 `TensorHub-Harness` 总入口仓库并挂载 5 个子模块。
+- **第二阶段（跨端核心体验落地）**：确定移动端接入子协议，在 `Coomi-Desktop` 中接入跨端协议并支持扫码配对，发布首个轻量开源移动端可用版本，跑通“电脑或服务器执行 + 手机原生查看、确认与发送文件”的完整流程。
+- **第三阶段（内核统一与社区供给）**：收敛 `Coomi-Desktop` 与 `Coomi-CLI` 的 `coomi-rs` 上游源码，补齐 `Coomi-Registry` 首批工作流与角色模板，公开团队使用这套体系维护开源仓库的实战配置文档。
+- **第四阶段（长期探索）**：从个人跨设备使用，逐步探索跨个人与小团队的**联邦化协作网络**（独立部署的节点经授权互通并支持端到端加密中继），以及移动端按需授权的系统边缘工具协议。
 
 ---
 
-## 五、全生态工程与安全红线
+## 六、尚未敲定的设计问题
 
-无论是现有代码维护还是后续 PR，以下边界默认长期生效（如需调整必须先经维护者明确讨论）：
+以下三项决策目前仍处于未决状态，将在进入对应阶段开发前确认：
 
-### 1. 协同协议与权限安全（`Harness-Deck`）
-- **单调信任层级**：严格维持 `T0 (boss) > T1 (secretary) > T2 (worker) > T3 (frontline)`；外部公域消息无内部信任级别。
-- **隔离规则**：禁止 `T2` 与 `T3` 直接通信，禁止 `T3` 越级直连 `T0`；所有来自 `T3` 的入站内容必须由收发室标记 `untrusted_origin = true` 并做数据围栏包装，防止提示词注入（Prompt Injection）。
-- **`L3` 高危操作审批**：凡涉及 `git push`、合并主分支、发版、修改更新源配置、操作线上服务器、对外群发正式公告或变更签名凭据的操作，必须经 `T0` 显式批准并核验审批引用。
-- **防失控与脱敏**：保留 `max_hops` 跳数熔断、幂等去重、过期丢弃、出口 `Secret Scrubber` 脱敏及 `trace_id` 审计记录。
-
-### 2. 端侧与发布兼容（`Coomi-Android`）
-- 端侧 PRoot/Termux 形态必须保持 `targetSdkVersion = 28`（避免高版本 SELinux 阻断本地可执行环境）与 `minSdkVersion = 24`（兼容 Android 7.0+）。
-- 正式版 `versionCode` 必须严格单调递增，确保覆盖安装不丢失本地数据。
-- 禁止把私钥、`*.jks`、`local.properties`、`.env`、API Key 或内部服务器地址提交到任何公开仓库。
-
----
-
-## 六、未决设计问题（Open Decisions）
-
-以下决策尚未最终定案，将在启动对应阶段开发前确认：
-
-1. **`Harness-Mobile` 命名与技术栈**：在 React + TypeScript + Capacitor、Tauri 2 Mobile、Flutter / React Native 之间确定最终选型（需权衡与 `Coomi-Desktop` 共享前端代码的收益及系统分享/推送权限支持）。
-2. **`Coomi-Desktop` 接入 `HDP v1` 的初始深度**：第一步是仅作为 `T2` 工站出站连接 `deck-relay`，还是同步内置轻量 `Mailroom` 以支持局域网无中继直连。
-3. **`coomi-rs` 上游归属**：中期是以 `Coomi-CLI` 作为共享 Rust 内核上游，还是单独拆出独立 `coomi-core` 仓库。
+1. **轻量移动端的最终命名与技术栈**：仓库最终名称尚未定案；技术栈需在 React + TypeScript + Capacitor（与 `Coomi-Desktop` 前端同源、较快对接原生通知和系统分享）、Tauri 2 Mobile、Flutter 或 React Native 之间做出取舍。
+2. **`Coomi-Desktop` 接入跨端协议的第一步范围**：第一步是先只做执行节点连入外部中继服务，还是同步在桌面端内置轻量中转服务以支持局域网免中继直连手机。
+3. **`coomi-rs` 单一上游的存放位置**：中期统一内核时，是以 `Coomi-CLI` 作为共享内核上游仓库，还是独立拆出一个专门的 `coomi-core` 仓库供桌面端和命令行共同引用。
